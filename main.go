@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -109,7 +110,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/clock", handleClock)
-	mux.Handle("/", http.FileServer(http.Dir(".")))
+	mux.Handle("/", serveDir("."))
 
 	app := logRequests(mux)
 	h3Handler := withAltSvc(app, quicPort(*quicAddr))
@@ -465,6 +466,34 @@ func stripPort(hostport string) string {
 		return host
 	}
 	return hostport
+}
+
+// serveDir serves static files from dir, except anything under a .git
+// directory (e.g. /.git/config, /.git/HEAD), which is answered with 404 so
+// repository metadata is never exposed.
+func serveDir(dir string) http.Handler {
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isHiddenGitPath(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
+}
+
+// isHiddenGitPath reports whether p refers into a .git directory. Both the raw
+// request path and its cleaned form are checked so variants such as "/.git/",
+// "//.git/config" or "/x/../.git/config" are rejected.
+func isHiddenGitPath(p string) bool {
+	for _, candidate := range []string{p, path.Clean("/" + p)} {
+		cleaned := strings.TrimPrefix(candidate, "/")
+		first, _, _ := strings.Cut(cleaned, "/")
+		if first == ".git" {
+			return true
+		}
+	}
+	return false
 }
 
 // logRequests logs method, host and path before delegating.
